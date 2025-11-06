@@ -1,3 +1,9 @@
 gradio>=4.0.0
-pillow>=10.0.0
-huggingface-hub
+trl[peft]
+bitsandbytes
+trackio
+math_verify
+datasets
+transformers
+torch
+torchvision

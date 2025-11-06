@@ -1,72 +1,71 @@
-import os
-from huggingface_hub import InferenceClient
 import gradio as gr
+import torch
+from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+from peft import PeftModel
 from PIL import Image
 
-# Inicializa el cliente con el token HF (se configura en los Secrets del Space)
-HF_TOKEN = os.environ.get("HF_TOKEN")
-if not HF_TOKEN:
-    raise ValueError("HF_TOKEN no encontrado. Configúralo en los Secrets del Space.")
+# Model and adapter paths
+base_model_name = "Qwen/Qwen3-VL-4B-Instruct"
+adapter_model_path = "sergiopaniego/Qwen3-VL-4B-Instruct-trl-grpo"
 
-client = InferenceClient(
-    provider="hf-inference",
-    api_key=HF_TOKEN
+# Load the model and processor
+model = Qwen3VLForConditionalGeneration.from_pretrained(base_model_name, dtype="auto", device_map="auto")
+model = PeftModel.from_pretrained(model, adapter_model_path)
+processor = AutoProcessor.from_pretrained(base_model_name)
+
+SYSTEM_PROMPT = (
+    "You are a helpful AI Assistant that provides well-reasoned and detailed responses. "
+    "You first think about the reasoning process as an internal monologue and then provide the user with the answer. "
+    "Respond in the following format: \n...\n\n\n...\n"
 )
 
-# Función para generar imagen con modelo especificado y prompt
-def generar_imagen(prompt, modelo):
-    # Negative prompt para evitar problemas comunes
-    negative_prompt = "low quality, blurry, cartoon, lowres, deformed, mutation, extra limbs, bad anatomy, distorted, unnatural colors, pixelated, watermark, text, logo"
+def solve_math_problem(image: Image.Image, problem_text: str):
+    """
+    Generates a solution to a math problem given an image and a text description.
+    """
+    if image is None or not problem_text.strip():
+        return "Please provide both an image and a problem description."
 
-    # Llamada a la API con parámetros para formato 9:16 y negative prompt
-    image = client.text_to_image(
-        prompt,
-        model=modelo,
-        height=1024,  # Alto para formato vertical
-        width=576,    # Ancho para formato vertical (9:16)
-        negative_prompt=negative_prompt
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+        {"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": problem_text}]},
+    ]
+
+    inputs = processor.apply_chat_template(
+        messages,
+        tokenize=True,
+        add_generation_prompt=True,
+        return_dict=True,
+        return_tensors="pt"
+    ).to(model.device)
+
+    generated_ids = model.generate(**inputs, max_new_tokens=500)
+    generated_ids_trimmed = [
+        out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
+    ]
+    output_text = processor.batch_decode(
+        generated_ids_trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
     )
-    return image
+    return output_text[0]
 
-# Modelos disponibles
-modelos = {
-    "FLUX.1-dev": "black-forest-labs/FLUX.1-dev",
-    "FLUX.1-schnell": "black-forest-labs/FLUX.1-schnell"
-}
-
-# Interfaz de Gradio
+# Gradio Interface
 with gr.Blocks() as demo:
-    gr.Markdown("## 🎨 Generador de Imágenes FLUX - Formato 9:16")
-    gr.Markdown("**Formato: 9:16 (576x1024 px)**")
-    gr.Markdown("*Negative prompt incluido: low quality, blurry, cartoon, lowres, deformed, mutation, extra limbs, bad anatomy, distorted, unnatural colors, pixelated, watermark, text, logo*")
+    gr.Markdown("# 🧠 Math Problem Solver with Qwen3-VL")
+    gr.Markdown("Upload an image of a math problem and provide a description to get a solution.")
 
     with gr.Row():
         with gr.Column():
-            prompt_input = gr.Textbox(
-                label="Prompt",
-                placeholder="Describe la imagen que quieres generar en formato vertical 9:16...",
-                lines=3
-            )
-            modelo_input = gr.Radio(
-                label="Modelo",
-                choices=list(modelos.keys()),
-                value="FLUX.1-dev"
-            )
-            btn = gr.Button("🖼️ Generar Imagen", variant="primary")
-
+            image_input = gr.Image(type="pil", label="Math Problem Image")
+            prompt_input = gr.Textbox(label="Problem Description", placeholder="Enter the math problem here...")
+            submit_button = gr.Button("Get Solution", variant="primary")
         with gr.Column():
-            output_image = gr.Image(
-                label="Imagen Generada",
-                height=600,
-                type="pil"
-            )
+            output_text = gr.Textbox(label="Solution", lines=10, interactive=False)
 
-    btn.click(
-        fn=lambda p, m: generar_imagen(p, modelos[m]),
-        inputs=[prompt_input, modelo_input],
-        outputs=output_image
+    submit_button.click(
+        fn=solve_math_problem,
+        inputs=[image_input, prompt_input],
+        outputs=output_text
     )
 
-# Ejecutar la app
 if __name__ == "__main__":
     demo.launch()
